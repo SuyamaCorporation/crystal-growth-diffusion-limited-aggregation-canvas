@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>結晶成長 DLA シミュレーション</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  canvas { display: block; image-rendering: pixelated; }
+</style>
+</head>
+<body class="bg-gray-950 text-white min-h-screen flex flex-col items-center p-4">
+<h1 class="text-2xl font-bold text-center text-cyan-300 mb-2">💎 結晶成長 DLA シミュレーション</h1>
+<p class="text-gray-400 text-sm text-center mb-3">拡散律速凝集（Diffusion-Limited Aggregation）で雪の結晶・枝状凝集体を生成</p>
+
+<div class="flex gap-3 mb-3 flex-wrap justify-center">
+  <label class="flex items-center gap-2 text-sm text-gray-300">
+    速度（バッチ数）
+    <input type="range" id="batchSlider" min="1" max="50" value="10" class="w-28 accent-cyan-400" aria-label="バッチ処理数">
+    <span id="batchVal">10</span>
+  </label>
+  <button id="btnRestart" class="bg-cyan-700 hover:bg-cyan-600 text-white px-5 py-1 rounded-lg text-sm transition" tabindex="0">🔄 再スタート</button>
+  <button id="btnPause" class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-1 rounded-lg text-sm transition" tabindex="0">⏸ 一時停止</button>
+</div>
+
+<div id="stats" class="text-xs text-gray-400 mb-2">粒子数: 0</div>
+
+<canvas id="dlaCanvas" aria-label="DLA結晶成長キャンバス" tabindex="0"></canvas>
+
+<script>
+const SCALE = 2;
+const W = Math.min(300, Math.floor((window.innerWidth - 32) / SCALE));
+const H = Math.min(260, Math.floor((window.innerHeight - 200) / SCALE));
+const canvas = document.getElementById('dlaCanvas');
+canvas.width = W * SCALE;
+canvas.height = H * SCALE;
+const ctx = canvas.getContext('2d');
+
+const imageData = ctx.createImageData(canvas.width, canvas.height);
+const pxData = imageData.data;
+
+let cluster; // Set of encoded positions
+let count = 0;
+let batchSize = 10;
+let paused = false;
+let animId = null;
+let colorMap = new Map(); // pos → step
+
+function encode(x, y) { return y * W + x; }
+function decodeX(p) { return p % W; }
+function decodeY(p) { return Math.floor(p / W); }
+function inBounds(x, y) { return x >= 0 && x < W && y >= 0 && y < H; }
+
+const DX = [0, 1, 0, -1];
+const DY = [-1, 0, 1, 0];
+
+function isAdjacentToCluster(x, y) {
+  for (let d = 0; d < 4; d++) {
+    if (cluster.has(encode(x + DX[d], y + DY[d]))) return true;
+  }
+  return false;
+}
+
+function randomEdgePoint() {
+  const edge = Math.floor(Math.random() * 4);
+  switch (edge) {
+    case 0: return { x: Math.floor(Math.random() * W), y: 0 };
+    case 1: return { x: W - 1, y: Math.floor(Math.random() * H) };
+    case 2: return { x: Math.floor(Math.random() * W), y: H - 1 };
+    case 3: return { x: 0, y: Math.floor(Math.random() * H) };
+  }
+}
+
+function stepWalker() {
+  let { x, y } = randomEdgePoint();
+  let steps = 0;
+  const maxSteps = W * H;
+  while (steps < maxSteps) {
+    steps++;
+    const d = Math.floor(Math.random() * 4);
+    x += DX[d]; y += DY[d];
+
+    if (!inBounds(x, y)) {
+      const ep = randomEdgePoint();
+      x = ep.x; y = ep.y;
+      continue;
+    }
+    if (cluster.has(encode(x, y))) {
+      const ep = randomEdgePoint();
+      x = ep.x; y = ep.y;
+      continue;
+    }
+    if (isAdjacentToCluster(x, y)) {
+      const p = encode(x, y);
+      cluster.add(p);
+      colorMap.set(p, count);
+      count++;
+      setPixel(x, y, count);
+      return;
+    }
+  }
+}
+
+function hsvToRgb(h, s, v) {
+  h = h % 360;
+  const c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1));
+  const m = v - c;
+  let r, g, b;
+  if (h < 60)      { r=c; g=x; b=0; }
+  else if (h < 120){ r=x; g=c; b=0; }
+  else if (h < 180){ r=0; g=c; b=x; }
+  else if (h < 240){ r=0; g=x; b=c; }
+  else if (h < 300){ r=x; g=0; b=c; }
+  else             { r=c; g=0; b=x; }
+  return [(r+m)*255, (g+m)*255, (b+m)*255];
+}
+
+function setPixel(x, y, step) {
+  const hue = (step * 0.3) % 360;
+  const [r, g, b] = hsvToRgb(hue, 0.8, 0.95);
+  for (let py = 0; py < SCALE; py++) {
+    for (let px = 0; px < SCALE; px++) {
+      const pi = ((y * SCALE + py) * canvas.width + (x * SCALE + px)) * 4;
+      pxData[pi]   = r;
+      pxData[pi+1] = g;
+      pxData[pi+2] = b;
+      pxData[pi+3] = 255;
+    }
+  }
+}
+
+function init() {
+  cluster = new Set();
+  count = 0;
+  colorMap.clear();
+  pxData.fill(0);
+
+  // 中央にシード粒子
+  const cx = Math.floor(W / 2), cy = Math.floor(H / 2);
+  cluster.add(encode(cx, cy));
+  colorMap.set(encode(cx, cy), 0);
+  setPixel(cx, cy, 0);
+  ctx.putImageData(imageData, 0, 0);
+  document.getElementById('stats').textContent = '粒子数: 1';
+}
+
+function loop() {
+  if (!paused) {
+    const batch = Math.min(batchSize, 3000 - count);
+    for (let i = 0; i < batch; i++) {
+      if (count < 3000) stepWalker();
+    }
+    ctx.putImageData(imageData, 0, 0);
+    document.getElementById('stats').textContent = `粒子数: ${count}`;
+  }
+  if (count < 3000) {
+    animId = requestAnimationFrame(loop);
+  } else {
+    document.getElementById('stats').textContent = `完成！粒子数: ${count}`;
+  }
+}
+
+document.getElementById('batchSlider').addEventListener('input', e => {
+  batchSize = parseInt(e.target.value);
+  document.getElementById('batchVal').textContent = batchSize;
+});
+
+document.getElementById('btnRestart').addEventListener('click', () => {
+  if (animId) cancelAnimationFrame(animId);
+  init();
+  animId = requestAnimationFrame(loop);
+});
+
+document.getElementById('btnPause').addEventListener('click', () => {
+  paused = !paused;
+  document.getElementById('btnPause').textContent = paused ? '▶ 再開' : '⏸ 一時停止';
+  if (!paused) animId = requestAnimationFrame(loop);
+});
+
+init();
+animId = requestAnimationFrame(loop);
+</script>
+</body>
+</html>
